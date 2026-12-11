@@ -610,6 +610,9 @@
     .bg-critico {
         background: var(--danger);
     }
+    .bg-vencido {
+        background: #6b7280;
+    }
     .search-bar {
         width: 100%;
         padding: 14px;
@@ -717,7 +720,7 @@
     }
     
     /* ============================================================
-       v6.1.8.7 — Atualização controlada
+       v6.1.8.8 — Atualização controlada
     ============================================================ */
     #modalAtualizacaoSistema {
         display:none; position:fixed; inset:0; z-index:30000;
@@ -2056,7 +2059,7 @@
 
                                     Desenvolvido por Koda Sistemas.
                     <div style="font-family: system-ui, -apple-system, sans-serif; font-size: 11px; color: #6b7280; font-weight: 500; letter-spacing: 0.5px; margin-top: 8px;">
-    Versão v6.1.8.7
+    Versão v6.1.8.8
 </div>
 
               
@@ -2370,14 +2373,9 @@
         }
 
         function verificarProdutosCriticos() {
-            const criticos = LISTA.filter(it => {
-                if (it.s && it.s.l === "CRÍTICO") return true;
-                const parts = it.d.split('-');
-                const venc = new Date(parts[0], parts[1] - 1, parts[2]);
-                venc.setHours(0,0,0,0);
-                const hoje = new Date(); hoje.setHours(0,0,0,0);
-                return (venc - hoje) <= 86400000; 
-            });
+            // Atualiza os status antes da varredura para nunca depender de dados antigos.
+            renderLista();
+            const criticos = LISTA.filter(it => it.s && (it.s.l === "CRÍTICO" || it.s.l === "VENCIDO"));
 
             const painel = document.getElementById('painelUrgenica');
             const listaDiv = document.getElementById('listaProdutosCriticos');
@@ -2414,7 +2412,7 @@
 
                 painel.style.display = 'flex';
             } else {
-                showZapMsg("Nenhum produto vencido!");
+                showZapMsg("Nenhum produto crítico ou vencido!");
             }
         }
 
@@ -3063,12 +3061,74 @@ function salvarEdicaoLista() {
 
 
 
+        // ============================================================
+        // MOTOR AUTOMÁTICO DE STATUS — v6.1.8.8
+        // Recalcula pela data atual, sem depender de edição manual.
+        // Mantém os limites existentes do cadastro: crítico = m dias;
+        // alerta = m + 15 dias; vencido = data anterior a hoje.
+        // ============================================================
+        function calcularStatusValidade(item) {
+            if (!item || !/^\d{4}-\d{2}-\d{2}$/.test(String(item.d || ''))) return null;
+            const [ano, mes, dia] = item.d.split('-').map(Number);
+            const vencimentoUTC = Date.UTC(ano, mes - 1, dia);
+            const agora = new Date();
+            const hojeUTC = Date.UTC(agora.getFullYear(), agora.getMonth(), agora.getDate());
+            const dias = Math.round((vencimentoUTC - hojeUTC) / 86400000);
+            const produtoBanco = (BANCO || []).find(x => String(x.n || '').trim().toLocaleLowerCase('pt-BR') === String(item.n || '').trim().toLocaleLowerCase('pt-BR'));
+            const limiteCritico = Number.isFinite(Number(produtoBanco && produtoBanco.m)) ? Number(produtoBanco.m) : 7;
+
+            if (dias < 0) return { l: 'VENCIDO', color: [107, 114, 128], c: 'bg-vencido', prioridade: 3, dias };
+            if (dias <= limiteCritico) return { l: 'CRÍTICO', color: [239, 68, 68], c: 'bg-critico', prioridade: 2, dias };
+            if (dias <= limiteCritico + 15) return { l: 'ALERTA', color: [245, 158, 11], c: 'bg-alerta', prioridade: 1, dias };
+            return { l: 'BOM', color: [16, 185, 129], c: 'bg-bom', prioridade: 0, dias };
+        }
+
+        function recalcularStatusProdutos(persistir = false) {
+            // Usa sempre a lista da conta ativa, respeitando o isolamento por UID.
+            if (window.LISTA !== undefined) LISTA = window.LISTA;
+            let houveMudanca = false;
+
+            (LISTA || []).forEach(item => {
+                const novoStatus = calcularStatusValidade(item);
+                if (!novoStatus) return;
+                const statusAnterior = item.s || {};
+                const mudou = statusAnterior.l !== novoStatus.l || statusAnterior.c !== novoStatus.c ||
+                    JSON.stringify(statusAnterior.color || []) !== JSON.stringify(novoStatus.color);
+                if (mudou) houveMudanca = true;
+                item.s = { l: novoStatus.l, color: novoStatus.color, c: novoStatus.c };
+                item.ts = Date.UTC(...item.d.split('-').map((v, i) => i === 1 ? Number(v) - 1 : Number(v)));
+            });
+
+            // Prioridade visual: BOM → ALERTA → CRÍTICO → VENCIDO.
+            // Dentro de cada grupo, o vencimento mais próximo aparece primeiro.
+            const ordem = { 'BOM': 0, 'ÓTIMO': 0, 'ALERTA': 1, 'CRÍTICO': 2, 'VENCIDO': 3 };
+            LISTA.sort((a, b) => {
+                const pa = ordem[a.s && a.s.l] ?? 0;
+                const pb = ordem[b.s && b.s.l] ?? 0;
+                if (pa !== pb) return pa - pb;
+                return (a.ts || 0) - (b.ts || 0);
+            });
+
+            if (persistir && houveMudanca) {
+                // Grava somente quando o status realmente muda (ex.: virou o dia ou mudou de faixa).
+                if (window.salvarTudo) window.salvarTudo({ produtos: LISTA });
+                else localStorage.setItem('LOCAL_LISTA', JSON.stringify(LISTA));
+            }
+            return houveMudanca;
+        }
+
         function renderLista() {
     // Sincronização crucial para isolamento de contas
     if (window.LISTA !== undefined) { LISTA = window.LISTA; }
 
-    const f = document.getElementById('searchTable').value.toLowerCase();
-    document.getElementById('tabela-corpo').innerHTML = LISTA.filter(it => it.n.toLowerCase().includes(f)).map((it) => {
+    // Recalcula status e reorganiza a lista em toda renderização.
+    recalcularStatusProdutos(true);
+
+    const campoBusca = document.getElementById('searchTable');
+    const corpoTabela = document.getElementById('tabela-corpo');
+    if (!campoBusca || !corpoTabela) return;
+    const f = campoBusca.value.toLowerCase();
+    corpoTabela.innerHTML = LISTA.filter(it => String(it.n || '').toLowerCase().includes(f)).map((it) => {
         const indiceReal = LISTA.indexOf(it);
         const loteHtml = it.lote ? `<br><small style="opacity:0.65;">Lote: ${it.lote}</small>` : '';
         const modificacaoHtml = it.ultimaModificacao
@@ -3081,6 +3141,7 @@ function salvarEdicaoLista() {
 
 
         function pdf() {
+            recalcularStatusProdutos(true);
             if (LISTA.length === 0) {
                 showZapMsg("Lista vazia!"); return;
             }
@@ -3118,7 +3179,7 @@ function salvarEdicaoLista() {
             }
             let t = `⏳ RELATÓRIO DE VALIDADE - ${PERFIL.market} \n\n`;
             LISTA.forEach(p => {
-                let emo = p.s.l === "CRÍTICO" ? "🔴": (p.s.l === "ALERTA" ? "🟡": "🟢");
+                let emo = p.s.l === "VENCIDO" ? "⚫" : (p.s.l === "CRÍTICO" ? "🔴": (p.s.l === "ALERTA" ? "🟡": "🟢"));
                 t += `${emo} PRODUTO: ${p.n}\n📦 EMB: ${p.e}\n🔢 QTD: ${p.q}\n⏳ VENC: ${p.d.split('-').reverse().join('/')}\n\n`;
             });
             navigator.clipboard.writeText(t).then(() => showZapMsg("Copiado para WhatsApp!"));
@@ -3127,6 +3188,19 @@ function salvarEdicaoLista() {
         window.addEventListener('DOMContentLoaded', () => {
             if (typeof aplicarLogo === 'function') aplicarLogo();
             iniciarSistema();
+
+            // Reavalia ao abrir, retornar ao app e periodicamente enquanto estiver aberto.
+            const atualizarStatusVisivel = () => {
+                if (document.visibilityState !== 'visible' || typeof recalcularStatusProdutos !== 'function') return;
+                const houveMudanca = recalcularStatusProdutos(true);
+                if (houveMudanca && typeof renderLista === 'function') renderLista();
+            };
+            // A primeira renderização da interface também recalcula após o carregamento dos dados.
+            if (typeof renderLista === 'function') renderLista();
+            window.setInterval(atualizarStatusVisivel, 60000);
+            document.addEventListener('visibilitychange', atualizarStatusVisivel);
+            window.addEventListener('focus', atualizarStatusVisivel);
+            window.addEventListener('pageshow', atualizarStatusVisivel);
         });
     </script>
 
@@ -3374,12 +3448,12 @@ function salvarEdicaoLista() {
 
 <script>
 /* ============================================================
-   v6.1.8.7 — Atualização controlada
+   v6.1.8.8 — Atualização controlada
    A nova versão é preparada pelo Service Worker e fica WAITING.
    "Mais tarde" não ativa a atualização.
 ============================================================ */
 (() => {
-    const APP_VERSION = '6.1.8.7';
+    const APP_VERSION = '6.1.8.8';
     const VERSION_URL = './version.json';
     const PENDING_KEY = 'KODA_UPDATE_PENDING';
     let registration = null;

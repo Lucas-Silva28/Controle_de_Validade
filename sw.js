@@ -1,5 +1,5 @@
-/* Koda Sistemas — Service Worker do Controle de Validade v6.1.8.7 */
-const CACHE_NAME = 'koda-controle-validade-v6.1.8.7';
+/* Koda Sistemas — Service Worker do Controle de Validade v6.1.8.8 */
+const CACHE_NAME = 'koda-controle-validade-v6.1.8.8';
 const APP_SHELL = ['./index.html','./version.json'];
 
 self.addEventListener('install', event => {
