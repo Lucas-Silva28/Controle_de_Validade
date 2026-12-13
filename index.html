@@ -720,7 +720,7 @@
     }
     
     /* ============================================================
-       v6.1.8.8 — Atualização controlada
+       v6.1.8.9 — Atualização controlada
     ============================================================ */
     #modalAtualizacaoSistema {
         display:none; position:fixed; inset:0; z-index:30000;
@@ -2059,7 +2059,7 @@
 
                                     Desenvolvido por Koda Sistemas.
                     <div style="font-family: system-ui, -apple-system, sans-serif; font-size: 11px; color: #6b7280; font-weight: 500; letter-spacing: 0.5px; margin-top: 8px;">
-    Versão v6.1.8.8
+    Versão v6.1.8.9
 </div>
 
               
@@ -2945,26 +2945,26 @@ function prepararEdicaoLista(i) {
     if (!item) return;
 
     window.indiceEdicaoLista = i;
-
     document.getElementById('editListaTitulo').innerText = `Editar: ${item.n}`;
 
-    // Mostra somente o número no input
-    const qtdNumero = parseFloat(
-        String(item.q)
-            .replace(',', '.')
-            .replace(/[^\d.]/g, '')
-    );
-
-    document.getElementById('edit_lista_q').value =
-        !isNaN(qtdNumero) ? qtdNumero : '';
-
-    // Mantém a unidade/fardo/caixa já registrada no lançamento.
-    const tipoItem = String(item.q || '').replace(/^[\d.,\s]+/, '').trim().toLowerCase();
-    const tipoEdit = tipoItem.includes('caixa') || tipoItem === 'cx'
-        ? 'Caixa'
+    const produto = BANCO.find(x => String(x.n).trim().toLocaleLowerCase('pt-BR') === String(item.n).trim().toLocaleLowerCase('pt-BR')) || {};
+    const fator = Math.max(1, parseInt(produto.u, 10) || 1);
+    const textoQtd = String(item.q || '');
+    const tipoItem = textoQtd.replace(/^[\d.,\s]+/, '').trim().toLowerCase();
+    const tipoEdit = tipoItem.includes('caixa') || tipoItem === 'cx' ? 'Caixa'
         : (tipoItem.includes('fardo') ? 'Fardo' : 'Unidade');
+    const partes = textoQtd.match(/(\d+(?:[.,]\d+)?)\s*(?:Fardos?|Caixas?|Unidades?|Unid|unid)?(?:\s*\+\s*(\d+(?:[.,]\d+)?)\s*Unidades?)?/i);
+    const quantidade = partes ? Math.max(0, Number(String(partes[1]).replace(',', '.')) || 0) : 0;
+    const resto = partes && partes[2] ? Math.max(0, Number(String(partes[2]).replace(',', '.')) || 0) : 0;
+
+    document.getElementById('edit_lista_q').value = quantidade;
     const tipoSelect = document.getElementById('edit_lista_tipo');
     if (tipoSelect) tipoSelect.value = tipoEdit;
+    const campoQtd = document.getElementById('edit_lista_q');
+    campoQtd.dataset.fator = String(fator);
+    campoQtd.dataset.resto = String(resto);
+    campoQtd.dataset.tipoAtual = tipoEdit;
+    atualizarInfoConversaoLista();
 
     document.getElementById('edit_lista_lote').value = item.lote || '';
     document.getElementById('edit_lista_d').value = item.d;
@@ -2977,6 +2977,41 @@ function prepararEdicaoLista(i) {
 
     document.getElementById('painelEditarLista').style.display = 'flex';
 }
+
+function atualizarInfoConversaoLista() {
+    const campo = document.getElementById('edit_lista_q');
+    const info = document.getElementById('edit_lista_conversao_info');
+    if (!campo || !info) return;
+    const tipo = campo.dataset.tipoAtual || 'Unidade';
+    const fator = Math.max(1, parseInt(campo.dataset.fator, 10) || 1);
+    const resto = Math.max(0, parseInt(campo.dataset.resto, 10) || 0);
+    if (tipo === 'Unidade') info.textContent = `Quantidade em unidades. Embalagem cadastrada: ${fator} unidade(s) por fardo/caixa.`;
+    else info.textContent = resto ? `Equivalência: ${campo.value || 0} ${tipo.toLowerCase()}(s) + ${resto} unidade(s) avulsas.` : `Cada ${tipo.toLowerCase()} contém ${fator} unidade(s).`;
+}
+
+function converterTipoEdicaoLista(novoTipo) {
+    const campo = document.getElementById('edit_lista_q');
+    if (!campo) return;
+    const tipoAnterior = campo.dataset.tipoAtual || 'Unidade';
+    if (tipoAnterior === novoTipo) return;
+    const fator = Math.max(1, parseInt(campo.dataset.fator, 10) || 1);
+    const quantidadeAtual = Math.max(0, Number(String(campo.value || '0').replace(',', '.')) || 0);
+    const restoAtual = Math.max(0, parseInt(campo.dataset.resto, 10) || 0);
+    const totalUnidades = tipoAnterior === 'Unidade' ? quantidadeAtual : (quantidadeAtual * fator + restoAtual);
+
+    if (novoTipo === 'Unidade') {
+        campo.value = totalUnidades;
+        campo.dataset.resto = '0';
+    } else {
+        const pacotes = Math.floor(totalUnidades / fator);
+        const resto = totalUnidades % fator;
+        campo.value = pacotes;
+        campo.dataset.resto = String(resto);
+    }
+    campo.dataset.tipoAtual = novoTipo;
+    atualizarInfoConversaoLista();
+}
+
 function fecharPainelEdicaoLista() {
     document.getElementById('painelEditarLista').style.display = 'none';
     window.indiceEdicaoLista = null;
@@ -3004,8 +3039,15 @@ function salvarEdicaoLista() {
         return;
     }
 
-    // Mantém a quantidade numérica separada da unidade escolhida.
-    item.q = `${novaQtdValor} ${novoTipo}`;
+    // Salva a equivalência sem perder unidades que não completam um fardo/caixa.
+    const campoQtdEdicao = document.getElementById('edit_lista_q');
+    const fatorEdicao = Math.max(1, parseInt(campoQtdEdicao.dataset.fator, 10) || 1);
+    const restoEdicao = Math.max(0, parseInt(campoQtdEdicao.dataset.resto, 10) || 0);
+    const qtdNumerica = Math.max(0, Number(String(novaQtdValor).replace(',', '.')) || 0);
+    item.q = novoTipo === 'Unidade'
+        ? `${qtdNumerica} Unidades`
+        : `${qtdNumerica} ${novoTipo === 'Caixa' ? 'Caixas' : 'Fardos'}${restoEdicao ? ` + ${restoEdicao} Unidades` : ''}`;
+    item.avulsa = novoTipo === 'Unidade' && !!item.avulsa;
 
     item.lote = novoLote;
 
@@ -3062,7 +3104,7 @@ function salvarEdicaoLista() {
 
 
         // ============================================================
-        // MOTOR AUTOMÁTICO DE STATUS — v6.1.8.8
+        // MOTOR AUTOMÁTICO DE STATUS — v6.1.8.9
         // Recalcula pela data atual, sem depender de edição manual.
         // Mantém os limites existentes do cadastro: crítico = m dias;
         // alerta = m + 15 dias; vencido = data anterior a hoje.
@@ -3374,12 +3416,13 @@ function salvarEdicaoLista() {
         <label style="display:block; margin-top:14px; font-size:0.85rem; color:#6b7280;">Quantidade</label>
         <div style="display:flex;gap:8px;align-items:center;margin-top:4px;">
             <input type="number" id="edit_lista_q" inputmode="numeric" pattern="[0-9]*" min="0" step="1" style="width:100%; padding:10px; border-radius:8px; border:1px solid var(--border, #d1d5db); margin-top:4px; box-sizing:border-box;">
-            <select id="edit_lista_tipo" aria-label="Tipo da quantidade" style="width:120px;padding:10px;border-radius:8px;border:1px solid var(--border,#d1d5db);">
+            <select id="edit_lista_tipo" onchange="converterTipoEdicaoLista(this.value)" aria-label="Tipo da quantidade" style="width:120px;padding:10px;border-radius:8px;border:1px solid var(--border,#d1d5db);">
                 <option value="Unidade">Unidade</option>
                 <option value="Fardo">Fardo</option>
                 <option value="Caixa">Caixa</option>
             </select>
         </div>
+        <div id="edit_lista_conversao_info" style="margin-top:7px;font-size:0.8rem;color:#64748b;line-height:1.35;">A conversão respeita a quantidade interna cadastrada.</div>
 
         <label style="display:block; margin-top:14px; font-size:0.85rem; color:#6b7280;">Lote (opcional)</label>
         <input type="text" id="edit_lista_lote" placeholder="Ex: L2306" style="width:100%; padding:10px; border-radius:8px; border:1px solid var(--border, #d1d5db); margin-top:4px; box-sizing:border-box;">
@@ -3448,12 +3491,12 @@ function salvarEdicaoLista() {
 
 <script>
 /* ============================================================
-   v6.1.8.8 — Atualização controlada
+   v6.1.8.9 — Atualização controlada
    A nova versão é preparada pelo Service Worker e fica WAITING.
    "Mais tarde" não ativa a atualização.
 ============================================================ */
 (() => {
-    const APP_VERSION = '6.1.8.8';
+    const APP_VERSION = '6.1.8.9';
     const VERSION_URL = './version.json';
     const PENDING_KEY = 'KODA_UPDATE_PENDING';
     let registration = null;
